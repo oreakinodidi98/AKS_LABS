@@ -15,10 +15,41 @@ spec:
       labels:
         app: caldovabakery
     spec:
+      nodeSelector:
+        kubernetes.io/arch: amd64
       containers:
-      - image: oreakinodidi/caldova-bakery
-        name: caldova-bakery
-        ports:
-        - containerPort: 8080
-        resources: {}
-status: {}
+        - image: oreakinodidi/caldova-bakery
+          name: caldova-bakery
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          ports:
+          - containerPort: 8080
+          env:
+            - name: DatabaseProvider
+              value: SqlServer
+            - name: ConnectionStrings__BakeryDatabase
+              valueFrom:
+                secretKeyRef:
+                  name: mssql
+                  key: ConnectionStrings__BakeryDatabase
+          startupProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            periodSeconds: 10
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            periodSeconds: 10

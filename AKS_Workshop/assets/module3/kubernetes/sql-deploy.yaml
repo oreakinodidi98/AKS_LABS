@@ -4,9 +4,11 @@ metadata:
   name: mssql-deployment
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
-     matchLabels:
-       app: mssql
+    matchLabels:
+      app: mssql
   template:
     metadata:
       labels:
@@ -16,35 +18,42 @@ spec:
       hostname: mssqlinst
       securityContext:
         fsGroup: 10001
+      nodeSelector:
+        kubernetes.io/arch: amd64
       containers:
-      - name: mssql
-        image: mcr.microsoft.com/mssql/server:2022-latest
-        resources:
-          requests:
-            memory: "2G"
-            cpu: "2000m"
-          limits:
-            memory: "2G"
-            cpu: "2000m"
-        ports:
-        - containerPort: 1433
-        env:
-        - name: MSSQL_PID
-          value: "Developer"
-        - name: ACCEPT_EULA
-          value: "Y"
-        - name: MSSQL_SA_PASSWORD
-          valueFrom:
-            secretKeyRef:
-              name: mssql
-              key: MSSQL_SA_PASSWORD
-        volumeMounts:
-        - name: mssqldb
-          mountPath: /var/opt/mssql
+        - name: mssql
+          image: mcr.microsoft.com/mssql/server:2022-latest
+          resources:
+            requests:
+              memory: "2G"
+              cpu: "2000m"
+            limits:
+              memory: "2G"
+              cpu: "2000m"
+          ports:
+            - containerPort: 1433
+          env:
+            - name: ACCEPT_EULA
+              value: "Y"
+            - name: MSSQL_PID
+              value: Developer
+            - name: MSSQL_SA_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mssql
+                  key: MSSQL_SA_PASSWORD
+          readinessProbe:
+            tcpSocket:
+              port: 1433
+            periodSeconds: 10
+            failureThreshold: 12
+          volumeMounts:
+            - name: sqlserver-data
+              mountPath: /var/opt/mssql
       volumes:
-      - name: mssqldb
-        persistentVolumeClaim:
-          claimName: mssql-data
+        - name: sqlserver-data
+          persistentVolumeClaim:
+            claimName: mssql-data
 ---
 apiVersion: v1
 kind: Service
