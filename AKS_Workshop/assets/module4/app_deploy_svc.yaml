@@ -1,0 +1,54 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app: caldovabakery
+  name: caldovabakery
+  namespace: caldovabakery
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: caldovabakery
+  strategy: {}
+  template:
+    metadata:
+      labels:
+        app: caldovabakery
+    spec:
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      containers:
+        - image: oreakinodidi/caldova-bakery:v1
+          name: caldova-bakery
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          ports:
+          - containerPort: 8080
+          env:
+            - name: DatabaseProvider
+              value: SqlServer
+            - name: ConnectionStrings__BakeryDatabase
+              valueFrom:
+                secretKeyRef:
+                  name: mssql
+                  key: ConnectionStrings__BakeryDatabase
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: app-deployment
+  namespace: caldovabakery
+spec:
+  selector:
+    app: caldovabakery
+  ports:
+    - protocol: TCP
+      port: 8080
+      targetPort: 8080
+  type: LoadBalancer
