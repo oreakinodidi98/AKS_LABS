@@ -85,13 +85,17 @@ docker compose up --no-build -d --wait --wait-timeout 240
 The example mirror is specific to this lab environment. Use your organization's
 approved feed elsewhere. Build arguments must not contain credentials.
 
-## Build and Push with GitHub Actions
+## Build, Push, and Deploy with GitHub Actions
 
 The [Module 9 guide](../../09.KubernetesDevOps.md) explains the prerequisites,
 Azure OIDC identity setup, repository secrets, and how to run the
 [CI workflow](../../../.github/workflows/aks_workshop_ci.yaml). It builds
 this directory's Dockerfile and pushes `latest` and commit-specific tags to
-`acrdevscoalab.azurecr.io/caldova-bakery`. It does not deploy the app to AKS.
+`acrdevscoalab.azurecr.io/caldova-bakery`. The separate
+[CD workflow](../../../.github/workflows/aks_workshop_cd.yaml) applies the app
+Deployment and Service to AKS after CI succeeds. SQL, storage, the namespace,
+and database Secret must already exist; see the guide's
+[CD prerequisites](../../09.KubernetesDevOps.md#cd-prerequisites-and-one-time-setup).
 
 ## Run Without Docker
 

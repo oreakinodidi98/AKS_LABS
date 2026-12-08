@@ -1,0 +1,189 @@
+name: AKS Workshop - CI/CD to AKS
+
+# Run this alternative manually so it does not duplicate the separate CI/CD setup.
+on:
+  workflow_dispatch:
+
+# Read source code and request short-lived Azure OIDC tokens.
+permissions:
+  contents: read
+  id-token: write
+
+# Reuse the registry, repository variables, and Azure secrets from the lab guide.
+env:
+  ACR_NAME: acrdevscoalab
+  ACR_LOGIN_SERVER: acrdevscoalab.azurecr.io
+  IMAGE_NAME: caldova-bakery
+  AKS_RESOURCE_GROUP: ${{ vars.AKS_RESOURCE_GROUP }}
+  AKS_CLUSTER_NAME: ${{ vars.AKS_CLUSTER_NAME }}
+  AKS_NAMESPACE: ${{ vars.AKS_NAMESPACE }}
+
+jobs:
+  # CI builds and publishes the image; no AKS resources are changed in this job.
+  build-and-push:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      image-digest: ${{ steps.build.outputs.digest }}
+
+    steps:
+      # Fail before publishing anything if the deployment target is not configured.
+      - name: Check AKS configuration
+        run: |
+          set -euo pipefail
+          : "${AKS_RESOURCE_GROUP:?Set the AKS_RESOURCE_GROUP repository variable}"
+          : "${AKS_CLUSTER_NAME:?Set the AKS_CLUSTER_NAME repository variable}"
+          : "${AKS_NAMESPACE:?Set the AKS_NAMESPACE repository variable}"
+
+      # Fetch the exact source commit selected when this workflow started.
+      - name: Check out source code
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      # Authenticate without storing an Azure client password.
+      - name: Sign in to Azure with OIDC
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      # Allow Docker to push using the signed-in identity's ACR permissions.
+      - name: Sign in to Azure Container Registry
+        run: az acr login --name "$ACR_NAME" --output none
+
+      # Enable Docker's builder for the existing multi-stage Linux Dockerfile.
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      # Publish both tags and return the immutable digest for the deployment job.
+      - name: Build and push container image
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: ./AKS_Workshop/assets/module3
+          file: ./AKS_Workshop/assets/module3/Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ${{ env.ACR_LOGIN_SERVER }}/${{ env.IMAGE_NAME }}:latest
+            ${{ env.ACR_LOGIN_SERVER }}/${{ env.IMAGE_NAME }}:sha-${{ github.sha }}
+
+  # CD runs only if its required build-and-push job succeeds.
+  deploy:
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    # Share the separate CD workflow's lock to avoid overlapping deployments.
+    concurrency:
+      group: aks-workshop-deploy
+      cancel-in-progress: false
+    env:
+      IMAGE_DIGEST: ${{ needs.build-and-push.outputs.image-digest }}
+
+    steps:
+      # Reject stale runs and invalid build output before contacting Azure.
+      - name: Check deployment configuration and build output
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo "KUBECONFIG=$RUNNER_TEMP/aks-kubeconfig" >> "$GITHUB_ENV"
+          : "${AKS_RESOURCE_GROUP:?Set the AKS_RESOURCE_GROUP repository variable}"
+          : "${AKS_CLUSTER_NAME:?Set the AKS_CLUSTER_NAME repository variable}"
+          : "${AKS_NAMESPACE:?Set the AKS_NAMESPACE repository variable}"
+          if [[ ! "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::The build job did not return a valid image digest."
+            exit 1
+          fi
+          current_sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')"
+          if [[ "$GITHUB_SHA" != "$current_sha" ]]; then
+            echo "::error::main has advanced. Start a new CI/CD run for the current main commit."
+            exit 1
+          fi
+
+      # Deploy manifests from the same commit that produced the image.
+      - name: Check out deployment manifests
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      # Jobs use separate runners, so the deployment job must sign in again.
+      - name: Sign in to Azure with OIDC
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      # Install the helper that authenticates kubectl with Microsoft Entra ID.
+      - name: Set up kubelogin
+        uses: azure/use-kubelogin@v1
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          kubelogin-version: latest
+
+      # Use user credentials rather than cluster-admin credentials.
+      - name: Connect to AKS and read its Kubernetes version
+        id: aks
+        run: |
+          set -euo pipefail
+          az aks get-credentials \
+            --resource-group "$AKS_RESOURCE_GROUP" \
+            --name "$AKS_CLUSTER_NAME" \
+            --file "$KUBECONFIG" \
+            --overwrite-existing
+          kubelogin convert-kubeconfig --login azurecli
+          version="$(az aks show \
+            --resource-group "$AKS_RESOURCE_GROUP" \
+            --name "$AKS_CLUSTER_NAME" \
+            --query currentKubernetesVersion --output tsv)"
+          echo "kubectl-version=v${version}" >> "$GITHUB_OUTPUT"
+
+      # Install a kubectl version compatible with the target cluster.
+      - name: Set up kubectl
+        uses: azure/setup-kubectl@v4
+        with:
+          version: ${{ steps.aks.outputs.kubectl-version }}
+
+      # The namespace, SQL Server, storage, and database Secret are set up once.
+      - name: Check the database Secret exists
+        run: kubectl get secret mssql --namespace "$AKS_NAMESPACE" --output name
+
+      # Apply only the app Deployment and Service, replacing the image by digest.
+      - name: Apply the application Deployment and Service
+        run: |
+          set -euo pipefail
+          manifest_directory="$RUNNER_TEMP/aks-manifests"
+          mkdir -p "$manifest_directory"
+          cp AKS_Workshop/assets/module3/kubernetes/app-deploy.yaml "$manifest_directory/app-deploy.yaml"
+          cat > "$manifest_directory/kustomization.yaml" <<EOF
+          apiVersion: kustomize.config.k8s.io/v1beta1
+          kind: Kustomization
+          resources:
+            - app-deploy.yaml
+          images:
+            - name: oreakinodidi/caldova-bakery
+              newName: ${ACR_LOGIN_SERVER}/${IMAGE_NAME}
+              digest: ${IMAGE_DIGEST}
+          EOF
+          kubectl apply --namespace "$AKS_NAMESPACE" -k "$manifest_directory"
+
+      # Wait for the new pods; fail the workflow if rollout does not complete.
+      - name: Verify the application rollout
+        run: |
+          set -euo pipefail
+          kubectl rollout status deployment/caldovabakery \
+            --namespace "$AKS_NAMESPACE" --timeout=10m
+          kubectl get deployment/caldovabakery service/app-deployment \
+            --namespace "$AKS_NAMESPACE"
+
+      # Always remove this job's temporary kubeconfig.
+      - name: Clean up kubeconfig
+        if: always()
+        run: rm -f -- "$RUNNER_TEMP/aks-kubeconfig"

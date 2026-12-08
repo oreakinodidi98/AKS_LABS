@@ -1,0 +1,141 @@
+name: AKS Workshop - Deploy to AKS
+
+# Start after the named CI workflow completes on main.
+on:
+  workflow_run:
+    workflows:
+      - AKS Workshop - Build and Push to ACR
+    types:
+      - completed
+    branches:
+      - main
+
+# Read the source and request an Azure OIDC token; no repository write access.
+permissions:
+  contents: read
+  id-token: write
+
+# Allow only one deployment at a time without interrupting an active rollout.
+concurrency:
+  group: aks-workshop-deploy
+  cancel-in-progress: false
+
+# Configure the cluster in repository variables; reuse the CI image destination.
+env:
+  AKS_RESOURCE_GROUP: ${{ vars.AKS_RESOURCE_GROUP }}
+  AKS_CLUSTER_NAME: ${{ vars.AKS_CLUSTER_NAME }}
+  AKS_NAMESPACE: ${{ vars.AKS_NAMESPACE }}
+  ACR_LOGIN_SERVER: acrdevscoalab.azurecr.io
+  IMAGE_NAME: caldova-bakery
+  CI_COMMIT_SHA: ${{ github.event.workflow_run.head_sha }}
+
+jobs:
+  deploy:
+    # Never deploy failed CI, pull requests, or code from another repository.
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      (github.event.workflow_run.event == 'push' ||
+       github.event.workflow_run.event == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      # Fail before Azure sign-in if configuration is missing or main has advanced.
+      - name: Check deployment configuration and source commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo "KUBECONFIG=$RUNNER_TEMP/aks-kubeconfig" >> "$GITHUB_ENV"
+          : "${AKS_RESOURCE_GROUP:?Set the AKS_RESOURCE_GROUP repository variable}"
+          : "${AKS_CLUSTER_NAME:?Set the AKS_CLUSTER_NAME repository variable}"
+          : "${AKS_NAMESPACE:?Set the AKS_NAMESPACE repository variable}"
+          current_sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')"
+          if [[ "$CI_COMMIT_SHA" != "$current_sha" ]]; then
+            echo "::error::main has advanced since this CI run. Run CI for the current main commit."
+            exit 1
+          fi
+
+      # Use the same manifests as the successful build, not the CD run's default SHA.
+      - name: Check out the successful CI commit
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+
+      # Reuse the Azure identity and branch-based federation configured for CI.
+      - name: Sign in to Azure with OIDC
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      # Install the Entra authentication helper for non-interactive cluster access.
+      - name: Set up kubelogin
+        uses: azure/use-kubelogin@v1
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          kubelogin-version: latest
+
+      # Fetch user credentials, not admin credentials, and use the Azure CLI login.
+      - name: Connect to AKS and read its Kubernetes version
+        id: aks
+        run: |
+          set -euo pipefail
+          az aks get-credentials \
+            --resource-group "$AKS_RESOURCE_GROUP" \
+            --name "$AKS_CLUSTER_NAME" \
+            --file "$KUBECONFIG" \
+            --overwrite-existing
+          kubelogin convert-kubeconfig --login azurecli
+          version="$(az aks show \
+            --resource-group "$AKS_RESOURCE_GROUP" \
+            --name "$AKS_CLUSTER_NAME" \
+            --query currentKubernetesVersion --output tsv)"
+          echo "kubectl-version=v${version}" >> "$GITHUB_OUTPUT"
+
+      # Match kubectl to the cluster instead of assuming the latest is compatible.
+      - name: Set up kubectl
+        uses: azure/setup-kubectl@v4
+        with:
+          version: ${{ steps.aks.outputs.kubectl-version }}
+
+      # SQL, its storage, the namespace, and this Secret must already exist.
+      - name: Check the database Secret exists
+        run: kubectl get secret mssql --namespace "$AKS_NAMESPACE" --output name
+
+      # Render the CI image into a temporary copy; preserve the source Service/probes.
+      - name: Apply the application Deployment and Service
+        run: |
+          set -euo pipefail
+          manifest_directory="$RUNNER_TEMP/aks-manifests"
+          mkdir -p "$manifest_directory"
+          cp AKS_Workshop/assets/module3/kubernetes/app-deploy.yaml "$manifest_directory/app-deploy.yaml"
+          cat > "$manifest_directory/kustomization.yaml" <<EOF
+          apiVersion: kustomize.config.k8s.io/v1beta1
+          kind: Kustomization
+          resources:
+            - app-deploy.yaml
+          images:
+            - name: oreakinodidi/caldova-bakery
+              newName: ${ACR_LOGIN_SERVER}/${IMAGE_NAME}
+              newTag: sha-${CI_COMMIT_SHA}
+          EOF
+          kubectl apply --namespace "$AKS_NAMESPACE" -k "$manifest_directory"
+
+      # Fail CD if the new Deployment does not become available within ten minutes.
+      - name: Verify the application rollout
+        run: |
+          set -euo pipefail
+          kubectl rollout status deployment/caldovabakery \
+            --namespace "$AKS_NAMESPACE" --timeout=10m
+          kubectl get deployment/caldovabakery service/app-deployment \
+            --namespace "$AKS_NAMESPACE"
+
+      # Remove this job's temporary kubeconfig even when deployment fails.
+      - name: Clean up kubeconfig
+        if: always()
+        run: rm -f -- "$RUNNER_TEMP/aks-kubeconfig"
