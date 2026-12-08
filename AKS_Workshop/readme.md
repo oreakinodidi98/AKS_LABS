@@ -3,6 +3,7 @@
 - [Module 1: Introduction](01.Intro.md)
 - [Module 2: Environment setup](02.SetUp.md)
 - [Module 3: Caldova Bakery application](03.AppSetUp.md)
+- [Module 9: Build and push an image to ACR](09.KubernetesDevOps.md)
 
 Module 3 contains an ASP.NET Core 8.0 MVC bakery store with
 SQLite by default, product administration, a cart and demo checkout. No separate

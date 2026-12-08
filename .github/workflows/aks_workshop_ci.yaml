@@ -1,0 +1,65 @@
+name: AKS Workshop - Build and Push to ACR
+
+# Run when the app or this workflow changes on main, or start a run manually.
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'AKS_Workshop/assets/module3/**'
+      - '.github/workflows/aks_workshop_ci.yaml'
+  workflow_dispatch:
+
+# Read source code and request a short-lived Azure OIDC token.
+permissions:
+  contents: read
+  id-token: write
+
+# Registry destination and image repository; these values are not credentials.
+env:
+  ACR_NAME: acrdevscoalab
+  ACR_LOGIN_SERVER: acrdevscoalab.azurecr.io
+  IMAGE_NAME: caldova-bakery
+  AZURE_CORE_OUTPUT: none
+
+jobs:
+  build-and-push:
+    # Manual runs must also use main to match the Azure federated credential.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      # Download the repository so Docker can access the app's build context.
+      - name: Check out source code
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      # Sign in without a client secret; configure the identity as documented.
+      - name: Sign in to Azure with OIDC
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      # Give Docker access to ACR using the signed-in identity's permissions.
+      - name: Sign in to Azure Container Registry
+        run: az acr login --name "$ACR_NAME"
+
+      # Enable Docker's BuildKit builder for the multi-stage Dockerfile.
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      # Build only the app directory and publish latest plus a commit-specific tag.
+      - name: Build and push container image
+        uses: docker/build-push-action@v7
+        with:
+          context: ./AKS_Workshop/assets/module3
+          file: ./AKS_Workshop/assets/module3/Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ${{ env.ACR_LOGIN_SERVER }}/${{ env.IMAGE_NAME }}:latest
+            ${{ env.ACR_LOGIN_SERVER }}/${{ env.IMAGE_NAME }}:sha-${{ github.sha }}
