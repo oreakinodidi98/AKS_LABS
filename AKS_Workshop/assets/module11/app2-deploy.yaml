@@ -1,0 +1,25 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app: caldovabakery
+  name: caldovabakery
+  namespace: ingressapp
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: caldovabakery
+  strategy: {}
+  template:
+    metadata:
+      labels:
+        app: caldovabakery
+    spec:
+      containers:
+      - image: oreakinodidi/caldova-bakery
+        name: caldova-bakery
+        ports:
+        - containerPort: 80
+        resources: {}
+status: {}

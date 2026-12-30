@@ -1,0 +1,25 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app: caldovapharma
+  name: caldovapharma
+  namespace: ingressapp
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: caldovapharma
+  strategy: {}
+  template:
+    metadata:
+      labels:
+        app: caldovapharma
+    spec:
+      containers:
+      - image: oreakinodidi/caldova-pharmaceuticals-app
+        name: caldova-pharmaceuticals-app
+        ports:
+        - containerPort: 80
+        resources: {}
+status: {}
