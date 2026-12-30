@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: "{{ include "caldovabakery.fullname" . }}-test-connection"
+  namespace: {{ include "caldovabakery.namespace" . | quote }}
+  labels:
+    {{- include "caldovabakery.labels" . | nindent 4 }}
+  annotations:
+    "helm.sh/hook": test
+spec:
+  containers:
+    - name: wget
+      image: busybox
+      command: ['wget']
+      args: ['-O', '-', '--header=Host: localhost', 'http://{{ include "caldovabakery.fullname" . }}:{{ .Values.service.port }}/health']
+  restartPolicy: Never
