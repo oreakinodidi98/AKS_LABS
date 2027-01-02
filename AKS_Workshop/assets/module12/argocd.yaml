@@ -1,0 +1,14 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: app01
+  namespace: argocd
+spec:
+  destination:
+    namespace: webapp
+    server: https://kubernetes.default.svc
+  source:
+    path: AKS_Workshop/assets/module12/k8
+    repoURL: https://github.com/oreakinodidi98/AKS_LABS
+    targetRevision: HEAD
+  project: default
